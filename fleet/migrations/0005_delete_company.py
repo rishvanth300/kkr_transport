@@ -7,6 +7,9 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ("fleet", "0004_driver_monthly_trip_target"),
+        # trips.0002 removes the TripSheet.company FK. Deleting the Company model
+        # before that migration runs leaves an unresolvable FK on a fresh database.
+        ("trips", "0002_trip_financial_enhancements"),
     ]
 
     operations = [

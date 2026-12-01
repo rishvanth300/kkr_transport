@@ -1,6 +1,5 @@
 ﻿from decimal import Decimal
 
-from django.conf import settings
 from django.db import transaction
 from django.db.models import DecimalField, OuterRef, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
@@ -13,7 +12,7 @@ MONEY_FIELD = DecimalField(max_digits=12, decimal_places=2)
 QTY_FIELD = DecimalField(max_digits=12, decimal_places=3)
 
 
-def calculate_trip_financials(trip: TripSheet):
+def calculate_trip_financials(trip: TripSheet, diesel_cost_override=None):
     """
     Compute and assign all derived financial fields on a TripSheet instance (no save).
 
@@ -34,28 +33,41 @@ def calculate_trip_financials(trip: TripSheet):
     distance = close - start
     if distance < 0:
         distance = Decimal("0")
+    # Use the stored (quantised) distance for every downstream calculation so
+    # mileage/reports always agree with distance_km saved in the database.
     trip.distance_km = q2(distance)
+    distance = trip.distance_km
 
     revenue = trip.total_revenue or Decimal("0")
     qty = trip.diesel_quantity or Decimal("0")
     price = trip.diesel_price_per_litre or Decimal("0")
-    diesel_cost = qty * price
-    trip.diesel_cost = q2(diesel_cost)
+    # Store and then reuse the rounded diesel cost: total_cost/profit must equal
+    # the sum/difference of the stored values (no paisa-level drift).
+    trip.diesel_cost = (
+        q2(diesel_cost_override)
+        if diesel_cost_override is not None
+        else q2(qty * price)
+    )
+    diesel_cost = trip.diesel_cost
 
     if qty > 0 and distance > 0:
         trip.mileage = q2(distance / qty)
     else:
         trip.mileage = None
 
-    # Driver bata is a percentage of trip revenue (actual % stored per trip for history)
-    default_pct = getattr(settings, "DEFAULT_DRIVER_BATA_PERCENTAGE", Decimal("10.00"))
+    # Driver bata is a percentage of trip revenue (actual % stored per trip for history).
+    # Use the canonical helper so the service, the model default and settings agree.
+    from .models import get_default_bata_percentage
     try:
-        pct = Decimal(trip.bata_percentage) if trip.bata_percentage is not None else Decimal(default_pct)
+        pct = Decimal(trip.bata_percentage) if trip.bata_percentage is not None else get_default_bata_percentage()
     except Exception:
-        pct = Decimal(default_pct)
+        pct = get_default_bata_percentage()
     if pct < 0:
         pct = Decimal("0")
+    if pct > 100:
+        pct = Decimal("100")
     trip.bata_percentage = q2(pct)
+    pct = trip.bata_percentage
     bata = q2(revenue * pct / Decimal("100"))
     trip.driver_bata = bata
 
@@ -68,7 +80,7 @@ def calculate_trip_financials(trip: TripSheet):
 
     total_cost = diesel_cost + loading + unloading + toll + bata + commission + maintenance + other
     trip.total_cost = q2(total_cost)
-    trip.profit = q2(revenue - total_cost)
+    trip.profit = q2(revenue - trip.total_cost)
     return trip
 
 
@@ -84,6 +96,12 @@ def sync_primary_diesel_entry(trip: TripSheet):
         )
         trip.diesel_quantity = q3(agg["total_qty"])
         trip.diesel_cost = q2(agg["total_cost"])
+        # Keep the summary price consistent with the aggregated entries. Without a
+        # weighted average, a later calculate_trip_financials() would overwrite the
+        # aggregated cost with qty * stale_price.
+        trip.diesel_price_per_litre = q2(
+            (trip.diesel_cost / trip.diesel_quantity) if trip.diesel_quantity > 0 else Decimal("0")
+        )
         if trip.distance_km and trip.diesel_quantity > 0:
             trip.mileage = q2(trip.distance_km / trip.diesel_quantity)
         elif trip.distance_km is not None and trip.diesel_quantity <= 0:
@@ -107,6 +125,32 @@ def sync_primary_diesel_entry(trip: TripSheet):
     else:
         if trip.pk:
             DieselEntry.objects.filter(trip_sheet=trip).delete()
+
+
+@transaction.atomic
+def recalculate_trip_from_entries(trip: TripSheet):
+    """Re-aggregate all DieselEntry rows and refresh all derived trip financials.
+
+    Used whenever diesel entries are edited/deleted directly (e.g. via Django
+    admin) so the stored summary fields never go stale.
+    """
+    agg = trip.diesel_entries.aggregate(
+        total_qty=Coalesce(Sum("quantity_litres"), Decimal("0")),
+        total_cost=Coalesce(Sum("cost"), Decimal("0")),
+    )
+    trip.diesel_quantity = q3(agg["total_qty"])
+    trip.diesel_cost = q2(agg["total_cost"])
+    trip.diesel_price_per_litre = q2(
+        (trip.diesel_cost / trip.diesel_quantity) if trip.diesel_quantity > 0 else Decimal("0")
+    )
+    # The aggregated entry cost is authoritative; do not recompute it as
+    # qty * rounded-average-price, which would introduce rounding drift.
+    calculate_trip_financials(trip, diesel_cost_override=agg["total_cost"])
+    trip.save(update_fields=[
+        "diesel_quantity", "diesel_price_per_litre", "distance_km", "diesel_cost",
+        "mileage", "bata_percentage", "driver_bata", "total_cost", "profit", "updated_at",
+    ])
+    return trip
 
 
 @transaction.atomic
@@ -136,13 +180,13 @@ def save_trip_sheet(trip: TripSheet, diesel_entries_data=None):
         trip.diesel_quantity = q3(total_qty)
         trip.diesel_price_per_litre = q2((total_cost / total_qty) if total_qty > 0 else Decimal("0"))
         trip.diesel_cost = q2(total_cost)
-        calculate_trip_financials(trip)
+        calculate_trip_financials(trip, diesel_cost_override=total_cost)
         trip.save()
     else:
         sync_primary_diesel_entry(trip)
-        # recalc in case entries affected aggregates (multi-entry guard)
-        calculate_trip_financials(trip)
-        trip.save()
+        # Entries are authoritative when more than one exists. Re-aggregate
+        # from them so the summary cost can never drift from Sum(entry.cost).
+        recalculate_trip_from_entries(trip)
     return trip
 
 
@@ -150,9 +194,22 @@ def _zero_money():
     return Value(Decimal("0.00"), output_field=MONEY_FIELD)
 
 
-def get_driver_outstanding_bata(driver):
-    """Return driver's balance due: max(bata earned - total paid, 0)."""
-    total_bata = TripSheet.objects.filter(driver=driver).aggregate(
+def get_driver_outstanding_bata(driver, exclude_trip=None):
+    """Return driver's balance due: max(bata earned - total paid, 0).
+
+    All advances and other payments are treated as cash already paid to the
+    driver and reduce the global bata liability once. Bata allocations are a
+    record of how advances were applied to individual trips; they are never
+    subtracted again here (that would double-count the same cash).
+
+    When ``exclude_trip`` is supplied, the trip's earned bata and the advance
+    allocations applied to it are excluded, giving the outstanding balance on
+    the driver's *other* trips.
+    """
+    bata_qs = TripSheet.objects.filter(driver=driver)
+    if exclude_trip is not None:
+        bata_qs = bata_qs.exclude(pk=exclude_trip.pk)
+    total_bata = bata_qs.aggregate(
         total=Coalesce(Sum("driver_bata"), _zero_money())
     )["total"] or Decimal("0.00")
     total_advances = DriverAdvance.objects.filter(driver=driver).aggregate(
@@ -161,7 +218,13 @@ def get_driver_outstanding_bata(driver):
     total_other = DriverPayment.objects.filter(driver=driver).aggregate(
         total=Coalesce(Sum("amount"), _zero_money())
     )["total"] or Decimal("0.00")
-    return q2(max(total_bata - (total_advances + total_other), Decimal("0.00")))
+    paid = total_advances + total_other
+    if exclude_trip is not None:
+        applied_here = DriverBataAllocation.objects.filter(
+            trip_sheet=exclude_trip
+        ).aggregate(total=Coalesce(Sum("amount_allocated"), _zero_money()))["total"] or Decimal("0.00")
+        paid = max(paid - applied_here, Decimal("0.00"))
+    return q2(max(total_bata - paid, Decimal("0.00")))
 
 
 def get_driver_financial_summaries(drivers, include_details=True):
