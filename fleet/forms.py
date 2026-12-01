@@ -147,6 +147,7 @@ class DriverForm(forms.ModelForm):
             "driving_licence_number",
             "licence_expiry_date",
             "assigned_vehicle",
+            "monthly_trip_target",
         ]
         widgets = {
             "driver_name": forms.TextInput(attrs={"placeholder": "Full name"}),
@@ -157,6 +158,7 @@ class DriverForm(forms.ModelForm):
             "address": forms.Textarea(attrs={"rows": 3, "placeholder": "Address"}),
             "driving_licence_number": forms.TextInput(attrs={"placeholder": "Licence number"}),
             "licence_expiry_date": forms.DateInput(attrs={"type": "date"}),
+            "monthly_trip_target": forms.NumberInput(attrs={"min": "1", "step": "1"}),
         }
         labels = {
             "driver_name": "Driver Name",
@@ -165,6 +167,7 @@ class DriverForm(forms.ModelForm):
             "address": "Address",
             "driving_licence_number": "Driving Licence Number",
             "licence_expiry_date": "Licence Expiry Date",
+            "monthly_trip_target": "Monthly Trip Target",
         }
 
     def __init__(self, *args, **kwargs):
@@ -174,6 +177,23 @@ class DriverForm(forms.ModelForm):
             lambda obj: f"{obj.vehicle_number} — {obj.vehicle_make} {obj.vehicle_model}"
         )
         self.fields["alternate_mobile_number"].required = False
+        self.fields["monthly_trip_target"].required = True
+        if not self.instance.pk and self.fields["monthly_trip_target"].initial in (None, ""):
+            self.fields["monthly_trip_target"].initial = 15
+        if self.instance.pk and self.instance.monthly_trip_target in (None, ""):
+            self.fields["monthly_trip_target"].initial = 15
+
+    def clean_monthly_trip_target(self):
+        value = self.cleaned_data.get("monthly_trip_target")
+        if value in (None, ""):
+            return 15
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            raise forms.ValidationError("Enter a valid monthly trip target.")
+        if value < 1:
+            raise forms.ValidationError("Monthly trip target must be at least 1.")
+        return value
 
     def clean_driver_name(self):
         value = (self.cleaned_data.get("driver_name") or "").strip()

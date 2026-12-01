@@ -21,5 +21,6 @@ urlpatterns = [
     path("dashboard/", include("dashboard.urls")),
     path("fleet/", include("fleet.urls")),
     path("trips/", include("trips.urls")),
+    path("expenses/", include("expenses.urls")),
     path("admin/", admin.site.urls),
 ]

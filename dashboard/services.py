@@ -1,10 +1,12 @@
 ﻿"""Helpers for building dashboard statistics from existing database models."""
 
-from datetime import datetime
+import calendar
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from django.db.models import Sum, Count, F, DecimalField, ExpressionWrapper
 from django.db.models.functions import Coalesce, TruncDay, TruncMonth, TruncYear
+from django.utils import timezone
 
 from accounts.models import Staff
 
@@ -328,4 +330,151 @@ def get_vehicle_financial_summary(vehicle, filters=None):
         "totals": agg,
         "trips": trips,
         "financial_available": qs.exists(),
+    }
+
+def get_truck_overview_data(month=None, year=None, vehicle_id=None):
+    """Return truck distribution and monthly activity data for the dashboard Truck Overview.
+
+    - Trip counts and active days are based on actual TripSheet records.
+    - Active day: a calendar day with >= 1 recorded trip for the truck.
+    - Stopped day: day in selected month with no recorded trip, within the truck's
+      operational window (not before vehicle created/registered date, not future).
+    - Explicit maintenance/unavailable exclusion records: NOT IMPLEMENTED (no such model).
+    """
+    from fleet.models import Vehicle
+    from trips.models import TripSheet
+
+    today = timezone.localdate()
+    try:
+        year_i = int(year) if year else today.year
+        month_i = int(month) if month else today.month
+        if month_i < 1 or month_i > 12:
+            raise ValueError
+    except Exception:
+        year_i, month_i = today.year, today.month
+
+    days_in_month = calendar.monthrange(year_i, month_i)[1]
+    month_start = date(year_i, month_i, 1)
+    month_end = date(year_i, month_i, days_in_month)
+    # Calendar/counting window: from month start (1st) up to current date for ongoing month;
+    # full month for past months; none for future months.
+    if month_start > today:
+        display_end = None
+    elif month_end > today:
+        display_end = today
+    else:
+        display_end = month_end
+    display_days_in_month = display_end.day if display_end else 0
+
+    vehicles_qs = Vehicle.objects.all().order_by("vehicle_number")
+    selected_vehicle = None
+    if vehicle_id:
+        try:
+            selected_vehicle = vehicles_qs.filter(pk=int(vehicle_id)).first()
+        except Exception:
+            selected_vehicle = None
+        if selected_vehicle:
+            vehicles_qs = vehicles_qs.filter(pk=selected_vehicle.pk)
+
+    # Aggregate trip counts and active dates per vehicle for selected month (DB-backed)
+    trips_qs = TripSheet.objects.filter(
+        trip_date__gte=month_start, trip_date__lte=month_end
+    )
+    if vehicle_id and selected_vehicle:
+        trips_qs = trips_qs.filter(vehicle_id=selected_vehicle.pk)
+
+    trip_counts = {
+        row["vehicle_id"]: (row["total"] or 0)
+        for row in trips_qs.values("vehicle_id").annotate(total=Count("id"))
+    }
+    # Unique active dates per vehicle
+    active_dates_map = {}
+    for row in trips_qs.values("vehicle_id", "trip_date").distinct():
+        active_dates_map.setdefault(row["vehicle_id"], set()).add(row["trip_date"])
+
+    trucks = []
+    for v in Vehicle.objects.all().order_by("vehicle_number") if not selected_vehicle else [selected_vehicle]:
+        trips_total = int(trip_counts.get(v.id, 0))
+        active_dates = active_dates_map.get(v.id, set())
+        # Activity is based on trip sheet dates (trip_date) for the selected month window (1st..as-of day).
+        # Do not use vehicle record creation date to block historical trip days.
+        reg_date = month_start
+        effective_end = display_end
+        # No operational/counting days if outside window
+        if effective_end is None or reg_date > effective_end:
+            calendar_days = 0
+            active_days = 0
+        else:
+            calendar_days = (effective_end - reg_date).days + 1
+            active_days = sum(1 for d in active_dates if reg_date <= d <= effective_end)
+        stopped_days = max(calendar_days - active_days, 0)
+
+        # Calendar visualization from 1st of month up to current/update day (or month end for past months)
+        day_cells = []
+        if display_end is not None:
+            for day in range(1, display_end.day + 1):
+                d = date(year_i, month_i, day)
+                if d in active_dates:
+                    state = "active"
+                    code = "A"
+                else:
+                    state = "stopped"
+                    code = "S"
+                day_cells.append({"day": day, "date": d.isoformat(), "state": state, "code": code})
+
+        trucks.append({
+            "id": v.id,
+            "vehicle_number": v.vehicle_number,
+            "total_trips": trips_total,
+            "status": "Active" if trips_total > 0 else "No Trips",
+            "active_days": active_days,
+            "stopped_days": stopped_days,
+            "calendar_days": calendar_days,
+            "month_days": display_days_in_month,
+            "days": day_cells,
+        })
+
+    total_registered = Vehicle.objects.count()
+    # "Active trucks" interpreted as trucks with recorded trips in selected month (DB-backed)
+    active_trucks = sum(1 for t in trucks if t["total_trips"] > 0) if not selected_vehicle else (1 if trucks and trucks[0]["total_trips"] > 0 else 0)
+    no_trip_trucks = (len(trucks) - active_trucks) if selected_vehicle else sum(1 for t in trucks if t["total_trips"] == 0)
+    with_trips = active_trucks
+
+    # For "all trucks" distribution use all vehicles counts in month; for single selection reflect selection
+    all_counts = trip_counts
+    if selected_vehicle:
+        dist_active = 1 if trucks and trucks[0]["total_trips"] > 0 else 0
+        dist_no = 1 - dist_active
+        dist_with = dist_active
+        dist_total = 1
+    else:
+        all_trucks_list = []
+        # recompute quickly over all vehicles for distribution when no filter
+        all_veh = list(Vehicle.objects.all().order_by("vehicle_number"))
+        dist_active = 0
+        dist_no = 0
+        for v in all_veh:
+            c = int(all_counts.get(v.id, 0))
+            if c > 0:
+                dist_active += 1
+            else:
+                dist_no += 1
+        dist_with = dist_active
+        dist_total = len(all_veh)
+
+    return {
+        "month": month_i,
+        "year": year_i,
+        "month_label": date(year_i, month_i, 1).strftime("%B %Y"),
+        "days_in_month": days_in_month,
+        "display_days_in_month": display_days_in_month,
+        "as_of_day": display_end.day if display_end else None,
+        "total_registered": total_registered,
+        "distribution": {
+            "labels": ["Total Registered", "Active (with trips)", "No trips in month", "With recorded trips"],
+            "values": [dist_total, dist_active, dist_no, dist_with],
+        },
+        "trucks": trucks,
+        "all_vehicles": list(Vehicle.objects.order_by("vehicle_number").values("id", "vehicle_number")),
+        "selected_vehicle_id": int(vehicle_id) if vehicle_id and str(vehicle_id).isdigit() else "",
     }

@@ -52,6 +52,9 @@
       <a href="{% url 'dashboard:create_staff' %}" class="nav-link sub-link {% if active_nav == 'staff_create' %}is-active{% endif %}">
         <span class="nav-icon" aria-hidden="true">＋</span><span>Create Staff</span>
       </a>
+      <a href="{% url 'expenses:tracker' %}" class="nav-link {% if active_nav == 'personal_expenses' %}is-active{% endif %}">
+        <span class="nav-icon" aria-hidden="true">₹</span><span>Personal Expense Tracker</span>
+      </a>
       {% endif %}
     </nav>
 
