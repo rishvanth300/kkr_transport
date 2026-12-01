@@ -49,6 +49,11 @@ class Driver(models.Model):
         related_name="drivers",
         verbose_name="Assigned Truck",
     )
+    monthly_trip_target = models.PositiveIntegerField(
+        "Monthly Trip Target",
+        default=15,
+        help_text="Target number of completed trips per month (default 15).",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

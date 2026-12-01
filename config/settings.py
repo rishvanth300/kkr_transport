@@ -21,6 +21,7 @@ INSTALLED_APPS = [
     "dashboard",
     "fleet",
     "trips",
+    "expenses",
 ]
 
 MIDDLEWARE = [
