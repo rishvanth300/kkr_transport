@@ -1,5 +1,6 @@
 import calendar
 import json
+from functools import wraps
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -20,6 +21,7 @@ from .models import PersonalExpense
 
 
 def superadmin_required(view):
+    @wraps(view)
     def wrapped(request, *args, **kwargs):
         if not request.user.is_authenticated:
             return redirect("accounts:login")

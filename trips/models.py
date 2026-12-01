@@ -136,6 +136,8 @@ class TripSheet(models.Model):
             errors["diesel_quantity"] = "Diesel quantity cannot be negative."
         if self.bata_percentage is not None and self.bata_percentage < 0:
             errors["bata_percentage"] = "Bata percentage cannot be negative."
+        if self.bata_percentage is not None and self.bata_percentage > 100:
+            errors["bata_percentage"] = "Bata percentage cannot exceed 100."
         if errors:
             raise ValidationError(errors)
 

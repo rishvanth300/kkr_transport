@@ -121,11 +121,13 @@ def toggle_staff_status(request, staff_id):
         A redirect to the staff management dashboard. The related User and
         Staff rows are updated together so login availability stays aligned.
     """
-    staff = get_object_or_404(Staff.objects.select_related("user"), pk=staff_id)
-    staff.is_active = not staff.is_active
-    staff.user.is_active = staff.is_active
-    staff.user.save(update_fields=["is_active"])
-    staff.save(update_fields=["is_active"])
+    from django.db import transaction
+    with transaction.atomic():
+        staff = get_object_or_404(Staff.objects.select_related("user"), pk=staff_id)
+        staff.is_active = not staff.is_active
+        staff.user.is_active = staff.is_active
+        staff.user.save(update_fields=["is_active"])
+        staff.save(update_fields=["is_active"])
     status = "activated" if staff.is_active else "deactivated"
     messages.success(request, f"{staff.display_name} has been {status}.")
     return redirect("dashboard:super_admin")
@@ -194,11 +196,18 @@ def reset_staff_password(request, staff_id):
         The form response with validation errors, or a redirect after Django
         hashes and saves the replacement password.
     """
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone as dj_timezone
     staff = get_object_or_404(Staff.objects.select_related("user"), pk=staff_id)
     if request.method == "POST":
         form = StaffPasswordResetForm(staff.user, request.POST)
         if form.is_valid():
             form.save()
+            # A password reset by the Super Admin must revoke any active sessions
+            # the staff member still has open on other devices.
+            for session in Session.objects.filter(expire_date__gte=dj_timezone.now()):
+                if session.get_decoded().get("_auth_user_id") == str(staff.user_id):
+                    session.delete()
             messages.success(request, "Staff password reset successfully.")
             return redirect("dashboard:staff_detail", staff_id=staff.id)
     else:

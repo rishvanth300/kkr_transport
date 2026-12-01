@@ -4,7 +4,7 @@ import calendar
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from django.db.models import Sum, Count, F, DecimalField, ExpressionWrapper
+from django.db.models import Q, Sum, Count, F, DecimalField, ExpressionWrapper
 from django.db.models.functions import Coalesce, TruncDay, TruncMonth, TruncYear
 from django.utils import timezone
 
@@ -18,8 +18,9 @@ def get_staff_metrics():
     return {
         "total_staff": staff_qs.count(),
         "active_staff": staff_qs.filter(is_active=True, user__is_active=True).count(),
-        "inactive_staff": staff_qs.filter(is_active=False).count()
-        + staff_qs.filter(user__is_active=False).count(),
+        # A staff member is inactive when either flag is false; count each
+        # person once instead of summing two overlapping filters.
+        "inactive_staff": staff_qs.filter(Q(is_active=False) | Q(user__is_active=False)).count(),
         "recent_staff": recent_staff,
         "staff_members": list(staff_qs),
     }
@@ -147,15 +148,17 @@ def get_trip_financial_metrics(filters=None):
         total_vehicles_used=Count("vehicle", distinct=True),
     )
 
-    driver_ids = list(qs.values_list("driver_id", flat=True).distinct())
+    # Pending bata must reflect the filtered period/trips: aggregate the earned
+    # bata from the filtered queryset, not from all historical trips.
+    bata_map = {
+        row["driver_id"]: (row["total"] or Decimal("0.00"))
+        for row in qs.values("driver_id").annotate(
+            total=Coalesce(Sum("driver_bata"), Decimal("0.00"))
+        )
+    }
+    driver_ids = list(bata_map)
     pending_bata = Decimal("0.00")
     if driver_ids:
-        bata_map = {
-            row["driver_id"]: (row["total"] or Decimal("0.00"))
-            for row in TripSheet.objects.filter(driver_id__in=driver_ids)
-            .values("driver_id")
-            .annotate(total=Coalesce(Sum("driver_bata"), Decimal("0.00")))
-        }
         adv_map = {
             row["driver_id"]: (row["total"] or Decimal("0.00"))
             for row in DriverAdvance.objects.filter(driver_id__in=driver_ids)
