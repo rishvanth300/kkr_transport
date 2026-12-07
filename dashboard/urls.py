@@ -10,6 +10,7 @@ urlpatterns = [
     path("drivers/", views.drivers, name="drivers"),
     path("financial/", views.financial_overview, name="financial"),
     path("audit-logs/", views.audit_logs, name="audit_logs"),
+    path("truck-overview-data/", views.truck_overview_data, name="truck_overview_data"),
     path("super-admin/", views.super_admin, name="super_admin"),
     path("super-admin/staff/new/", views.create_staff, name="create_staff"),
     path(

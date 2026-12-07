@@ -4,6 +4,10 @@
 {% block page_eyebrow %}Staff{% endblock %}
 {% block page_title %}Operations Dashboard{% endblock %}
 
+{% block extra_head %}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+{% endblock %}
+
 {% block dashboard_content %}
 <div class="panel-header" style="margin-bottom:1rem;">
   <p class="welcome-line" style="margin:0;">Welcome, <strong>{{ staff.display_name }}</strong>. Here is your operational overview.</p>
@@ -27,41 +31,139 @@
   </article>
   <article class="kpi-card accent-gold">
     <p class="kpi-label">Total Revenue / Amount</p>
-    <p class="kpi-value">{% if total_revenue is not None %}₹ {{ total_revenue }}{% else %}—{% endif %}</p>
-    <p class="kpi-meta">{% if financial_available %}Recorded revenue{% else %}Financial data not configured{% endif %}</p>
+    <p class="kpi-value">{% if financial_available %}₹ {{ total_revenue|floatformat:2 }}{% else %}—{% endif %}</p>
+    <p class="kpi-meta">{% if financial_available %}From trip records{% else %}No trip data yet{% endif %}</p>
   </article>
   <article class="kpi-card accent-emerald">
     <p class="kpi-label">Total Expenses</p>
-    <p class="kpi-value">{% if total_expenses is not None %}₹ {{ total_expenses }}{% else %}—{% endif %}</p>
-    <p class="kpi-meta">{% if financial_available %}Recorded expenses{% else %}Expense data not configured{% endif %}</p>
+    <p class="kpi-value">{% if financial_available %}₹ {{ total_expenses|floatformat:2 }}{% else %}—{% endif %}</p>
+    <p class="kpi-meta">{% if financial_available %}Trip costs{% else %}No trip data yet{% endif %}</p>
   </article>
+</section>
+
+<section class="panel" id="truck-overview-panel">
+  <div class="panel-header">
+    <div>
+      <h2>Truck Overview</h2>
+      <p class="muted">Truck distribution, trip counts and monthly stopped-day activity from actual records.</p>
+    </div>
+  </div>
+  <form id="truckOverviewFilters" class="stack-form" style="margin-bottom:1rem;" onsubmit="return false;">
+    <div class="form-grid">
+      <div class="field">
+        <label for="truckMonth">Month</label>
+        <select id="truckMonth" name="month"></select>
+      </div>
+      <div class="field">
+        <label for="truckYear">Year</label>
+        <input type="number" id="truckYear" name="year" min="2000" max="2100" value="{{ truck_overview.year }}">
+      </div>
+      <div class="field">
+        <label for="truckVehicle">Truck</label>
+        <select id="truckVehicle" name="vehicle">
+          <option value="">All Trucks</option>
+          {% for v in vehicles %}
+            <option value="{{ v.id }}">{{ v.vehicle_number }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="form-actions">
+      <button type="button" id="truckFilterApply">Apply</button>
+      <span id="truckOverviewStatus" class="muted" aria-live="polite"></span>
+    </div>
+  </form>
+
+  <div class="dashboard-grid two-col" style="align-items:start;">
+    <div class="panel" style="margin-bottom:0;">
+      <div class="panel-header"><div><h3 style="margin:0;font-size:1rem;">Truck Distribution</h3><p class="muted" id="truckMonthLabel">{{ truck_overview.month_label }}</p></div></div>
+      <div class="chart-wrap" style="height:260px;"><canvas id="truckOverviewDonut"></canvas></div>
+      <div class="detail-grid" style="margin-top:0.75rem;">
+        <div class="detail-item"><span class="detail-label">Total Registered</span><strong id="toTotalReg">{{ truck_overview.total_registered }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Active (with trips)</span><strong id="toActive">{{ truck_overview.distribution.values.1 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">No Trips (month)</span><strong id="toNoTrips">{{ truck_overview.distribution.values.2 }}</strong></div>
+      </div>
+    </div>
+    <div class="panel" style="margin-bottom:0;">
+      <div class="panel-header"><div><h3 style="margin:0;font-size:1rem;">Truck-wise Trip Summary</h3><p class="muted">Selected month</p></div></div>
+      <div class="table-wrap" style="max-height:360px;overflow:auto;">
+        <table>
+          <thead><tr><th>#</th><th>Registration</th><th>Total Trips</th><th>Status</th><th>Active Days</th><th>Stopped Days</th></tr></thead>
+          <tbody id="truckSummaryBody">
+            {% for t in truck_overview.trucks %}
+            <tr>
+              <td>{{ forloop.counter }}</td>
+              <td>{{ t.vehicle_number }}</td>
+              <td>{{ t.total_trips }}</td>
+              <td><span class="status-pill {% if t.total_trips > 0 %}ok{% else %}muted-pill{% endif %}">{{ t.status }}</span></td>
+              <td>{{ t.active_days }}</td>
+              <td>{{ t.stopped_days }}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="6">No vehicles registered.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div style="margin-top:1rem;">
+    <div class="panel-header"><div><h3 style="margin:0;font-size:1rem;">Monthly Activity Calendar</h3><p class="muted">Calculated from the 1st of the month up to the current date (for the current month) or month end (for past months). A = Active, S = Stopped, - = Before operational.</p></div></div>
+    <div id="truckCalendars">
+      {% for t in truck_overview.trucks %}
+      <section class="panel" style="margin-bottom:1rem;">
+        <div class="panel-header"><div><h4 style="margin:0;">{{ t.vehicle_number }} – <span class="cal-month-label">{{ truck_overview.month_label }}</span></h4></div></div>
+        <div class="truck-calendar-legend" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.5rem;font-size:0.9rem;">
+          <span><span class="day-chip active">A</span> Active</span>
+          <span><span class="day-chip stopped">S</span> Stopped</span>
+          <span><span class="day-chip pre">-</span> Before operational</span>
+        </div>
+        <div class="truck-calendar-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(34px,1fr));gap:6px;">
+          {% for d in t.days %}
+            <div class="day-cell {{ d.state }}" title="Day {{ d.day }}: {{ d.state }}" style="text-align:center;padding:6px 4px;border-radius:6px;border:1px solid var(--border);font-size:0.8rem;">
+              <div style="font-weight:600;">{{ d.day }}</div><div>{{ d.code }}</div>
+            </div>
+          {% endfor %}
+        </div>
+        <div class="detail-grid" style="margin-top:0.75rem;">
+          <div class="detail-item"><span class="detail-label">Total Trips</span><strong>{{ t.total_trips }}</strong></div>
+          <div class="detail-item"><span class="detail-label">Active Days</span><strong>{{ t.active_days }}</strong></div>
+          <div class="detail-item"><span class="detail-label">Stopped Days</span><strong>{{ t.stopped_days }}</strong></div>
+          <div class="detail-item"><span class="detail-label">Calendar Days (counted)</span><strong>{{ t.calendar_days }}</strong></div>
+        </div>
+      </section>
+      {% empty %}
+      <div class="empty-state compact"><strong>No vehicles</strong><p>Register vehicles to view monthly activity.</p></div>
+      {% endfor %}
+    </div>
+  </div>
 </section>
 
 <div class="dashboard-grid two-col">
   <section class="panel">
     <div class="panel-header">
       <div>
-        <h2>Truck Overview</h2>
-        <p class="muted">Truck count and relevant vehicle details available to staff.</p>
+        <h2>Financial Overview</h2>
+        <p class="muted">Revenue, expenses and profit from actual trip records (company operational).</p>
       </div>
-      <a href="{% url 'dashboard:trucks' %}" class="text-link">View trucks</a>
+      <a href="{% url 'dashboard:financial' %}" class="text-link">Open details</a>
     </div>
-    {% if trucks_available %}
-      <p>{{ total_trucks|default:0 }} vehicle(s) registered.</p>
-      {% if vehicles %}
-        <div style="display:flex;flex-wrap:wrap;gap:0.5rem;margin:0.6rem 0 0.2rem;">
-          {% for v in vehicles %}
-            <span class="status-pill ok" style="font-size:0.85rem;padding:0.35rem 0.65rem;" title="Registered vehicle">
-              <span aria-hidden="true" style="margin-right:0.35rem;">🚚</span>{{ v.vehicle_number }}
-            </span>
-          {% endfor %}
-        </div>
-      {% endif %}
-      <div class="form-actions"><a class="button-link small" href="{% url 'fleet:vehicle_add' %}">Add Vehicle</a><a class="button-link small secondary-button" href="{% url 'dashboard:trucks' %}">View details</a></div>
+    {% if financial_available %}
+      <div class="detail-grid" style="margin-bottom:1rem;">
+        <div class="detail-item"><span class="detail-label">Total Trips</span><strong>{{ total_trips|default:0 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Total Revenue</span><strong>₹ {{ total_revenue|floatformat:2 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Total Expenses</span><strong>₹ {{ total_expenses|floatformat:2 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Total Profit</span><strong>₹ {{ total_profit|floatformat:2 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Diesel Expense</span><strong>₹ {{ total_diesel_expense|floatformat:2 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Pending Driver Bata</span><strong>₹ {{ pending_driver_bata|floatformat:2 }}</strong></div>
+      </div>
+      <div class="chart-wrap" style="height:240px;"><canvas id="mainFinanceTrend"></canvas></div>
     {% else %}
       <div class="empty-state compact">
-        <strong>No vehicle data available</strong>
-        <p>Vehicle records are not configured. This overview will update when fleet data is available.</p>
+        <strong>No trip financial data yet</strong>
+        <p>Trip sheet records are required for revenue, expense and profit summaries. Use the Trip Sheets module to add records.</p>
+        <a class="button-link small" href="{% url 'trips:select_truck' %}">Add Trip Sheet</a>
       </div>
     {% endif %}
   </section>
@@ -70,12 +172,18 @@
     <div class="panel-header">
       <div>
         <h2>Driver Overview</h2>
-        <p class="muted">Driver count and information available to staff.</p>
+        <p class="muted">Driver count, assignment status and quick access.</p>
       </div>
       <a href="{% url 'dashboard:drivers' %}" class="text-link">View drivers</a>
     </div>
     {% if drivers_available %}
-      <p>Driver records are available. Open the drivers section for details.</p>
+      <p><strong>{{ driver_visual.total|default:0 }}</strong> driver(s) registered.</p>
+      <div class="chart-wrap" style="height:220px; max-width:360px;"><canvas id="driverStatusChart"></canvas></div>
+      <div class="detail-grid" style="margin-top:0.75rem;">
+        <div class="detail-item"><span class="detail-label">Assigned</span><strong>{{ driver_visual.values.0|default:0 }}</strong></div>
+        <div class="detail-item"><span class="detail-label">Unassigned</span><strong>{{ driver_visual.values.1|default:0 }}</strong></div>
+      </div>
+      <div class="form-actions"><a class="button-link small" href="{% url 'fleet:driver_add' %}">Add Driver</a><a class="button-link small secondary-button" href="{% url 'dashboard:drivers' %}">View details</a></div>
     {% else %}
       <div class="empty-state compact">
         <strong>Driver registration prepared</strong>
@@ -89,26 +197,6 @@
 <section class="panel">
   <div class="panel-header">
     <div>
-      <h2>Financial Overview</h2>
-      <p class="muted">Revenue, amount summaries, and expense information available to staff.</p>
-    </div>
-    <a href="{% url 'dashboard:financial' %}" class="text-link">Open details</a>
-  </div>
-  {% if financial_available %}
-    <div class="chart-wrap">
-      <canvas id="financeChart" aria-label="Financial summary chart" role="img"></canvas>
-    </div>
-  {% else %}
-    <div class="empty-state compact">
-      <strong>Financial data not available yet</strong>
-      <p>Revenue and expense records are not configured in the current database. Permitted financial summaries will appear here when data is available.</p>
-    </div>
-  {% endif %}
-</section>
-
-<section class="panel">
-  <div class="panel-header">
-    <div>
       <h2>Recent Audit Logs</h2>
       <p class="muted">Relevant system activity and permitted details.</p>
     </div>
@@ -117,9 +205,7 @@
   {% if audit_logs_available and audit_logs %}
     <div class="table-wrap">
       <table>
-        <thead>
-          <tr><th>User</th><th>Action</th><th>Date &amp; time</th><th>Details</th></tr>
-        </thead>
+        <thead><tr><th>User</th><th>Action</th><th>Date &amp; time</th><th>Details</th></tr></thead>
         <tbody>
           {% for log in audit_logs %}
           <tr><td>{{ log.user }}</td><td>{{ log.action }}</td><td>{{ log.timestamp }}</td><td>{{ log.details }}</td></tr>
@@ -134,4 +220,100 @@
     </div>
   {% endif %}
 </section>
+
+{{ chart_data|json_script:"main-chart-data" }}
+{{ driver_visual|json_script:"main-driver-data" }}
+{{ truck_overview|json_script:"truck-overview-data" }}
+<style>
+  .day-cell.active { background: #e7f8f1; border-color: #078a72; }
+  .day-cell.stopped { background: #f8e9ea; border-color: #b42318; color: #7a1f1f; }
+  .day-cell.future { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }
+  .day-cell.pre { background: #f8fafc; border-color: #e2e8f0; color: #94a3b8; }
+  .day-chip { display:inline-block; min-width:1.4rem; text-align:center; padding:2px 6px; border-radius:4px; border:1px solid var(--border); font-weight:600; font-size:0.8rem; }
+  .day-chip.active { background:#e7f8f1; border-color:#078a72; }
+  .day-chip.stopped { background:#f1f5f9; border-color:#94a3b8; }
+  .day-chip.future { background:#f1f5f9; border-color:#cbd5e1; color:#64748b; }
+</style>
+<script>
+(function(){
+  if (!window.Chart) return;
+  function byId(id){ return document.getElementById(id); }
+  function parse(id){ var el=byId(id); return el ? JSON.parse(el.textContent||'{}') : {}; }
+  var trend = parse('main-chart-data');
+  if (byId('mainFinanceTrend') && trend.labels && trend.labels.length) {
+    new Chart(byId('mainFinanceTrend'), {
+      type: 'bar',
+      data: { labels: trend.labels, datasets: [
+        { label: 'Revenue', data: trend.revenue || [], backgroundColor: 'rgba(7,90,145,0.7)' },
+        { label: 'Expenses', data: trend.expenses || [], backgroundColor: 'rgba(199,163,74,0.7)' },
+        { label: 'Profit', data: trend.profit || [], type: 'line', borderColor: '#078a72', backgroundColor: 'rgba(7,138,114,0.15)', tension: 0.2 }
+      ]},
+      options: { responsive: true, maintainAspectRatio: false }
+    });
+  }
+  var drv = parse('main-driver-data');
+  if (byId('driverStatusChart')) {
+    new Chart(byId('driverStatusChart'), {
+      type: 'doughnut',
+      data: { labels: drv.labels || ['Assigned','Unassigned'], datasets: [{ data: drv.values || [0,0], backgroundColor: ['#078a72','#c7a34a'] }] },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+    });
+  }
+  var truckData = parse('truck-overview-data') || {};
+  var truckChart = null;
+  function monthOptions(selected){
+    var sel = byId('truckMonth'); if(!sel) return;
+    var names = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    sel.innerHTML = names.map(function(n,i){ var v=i+1; return '<option value="'+v+'"'+(v==selected?' selected':'')+'>'+n+'</option>'; }).join('');
+  }
+  function escapeHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];}); }
+  function renderTruckOverview(data){
+    truckData = data || truckData;
+    monthOptions(data.month);
+    if (byId('truckYear')) byId('truckYear').value = data.year || '';
+    if (byId('truckVehicle')) byId('truckVehicle').value = data.selected_vehicle_id || '';
+    if (byId('truckMonthLabel')) byId('truckMonthLabel').textContent = data.month_label || '';
+    if (byId('toTotalReg')) byId('toTotalReg').textContent = data.total_registered != null ? data.total_registered : 0;
+    var dist = (data.distribution && data.distribution.values) || [0,0,0,0];
+    if (byId('toActive')) byId('toActive').textContent = dist[1] != null ? dist[1] : 0;
+    if (byId('toNoTrips')) byId('toNoTrips').textContent = dist[2] != null ? dist[2] : 0;
+    var ctx = byId('truckOverviewDonut');
+    if (ctx) {
+      var chartLabels = ['Total Registered','Active (with trips)','No trips in month'];
+      var chartValues = [dist[0]||0, dist[1]||0, dist[2]||0];
+      if (truckChart) { truckChart.destroy(); }
+      truckChart = new Chart(ctx, { type: 'doughnut', data: { labels: chartLabels, datasets: [{ data: chartValues, backgroundColor: ['#075a91','#078a72','#c7a34a'] }] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } } });
+    }
+    var tbody = byId('truckSummaryBody');
+    if (tbody) {
+      var trucks = data.trucks || [];
+      tbody.innerHTML = trucks.length ? trucks.map(function(t,i){ var statusClass = t.total_trips > 0 ? 'ok' : 'muted-pill'; return '<tr><td>'+(i+1)+'</td><td>'+escapeHtml(t.vehicle_number)+'</td><td>'+t.total_trips+'</td><td><span class="status-pill '+statusClass+'">'+escapeHtml(t.status)+'</span></td><td>'+t.active_days+'</td><td>'+t.stopped_days+'</td></tr>'; }).join('') : '<tr><td colspan="6">No vehicles registered.</td></tr>';
+    }
+    var calWrap = byId('truckCalendars');
+    if (calWrap) {
+      var trucksC = data.trucks || [];
+      calWrap.innerHTML = trucksC.length ? trucksC.map(function(t){
+        var days = (t.days||[]).map(function(d){ return '<div class="day-cell '+d.state+'" title="Day '+d.day+': '+d.state+'" style="text-align:center;padding:6px 4px;border-radius:6px;border:1px solid var(--border);font-size:0.8rem;"><div style="font-weight:600;">'+d.day+'</div><div>'+d.code+'</div></div>'; }).join('');
+        return '<section class="panel" style="margin-bottom:1rem;"><div class="panel-header"><div><h4 style="margin:0;">'+escapeHtml(t.vehicle_number)+' – '+escapeHtml(data.month_label||'')+'</h4></div></div><div class="truck-calendar-legend" style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:0.5rem;font-size:0.9rem;"><span><span class="day-chip active">A</span> Active</span><span><span class="day-chip stopped">S</span> Stopped</span><span><span class="day-chip pre">-</span> Before operational</span></div><div class="truck-calendar-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(34px,1fr));gap:6px;">'+days+'</div><div class="detail-grid" style="margin-top:0.75rem;"><div class="detail-item"><span class="detail-label">Total Trips</span><strong>'+t.total_trips+'</strong></div><div class="detail-item"><span class="detail-label">Active Days</span><strong>'+t.active_days+'</strong></div><div class="detail-item"><span class="detail-label">Stopped Days</span><strong>'+t.stopped_days+'</strong></div><div class="detail-item"><span class="detail-label">Calendar Days (counted)</span><strong>'+t.calendar_days+'</strong></div></div></section>';
+      }).join('') : '<div class="empty-state compact"><strong>No vehicles</strong><p>Register vehicles to view monthly activity.</p></div>';
+    }
+  }
+  function fetchTruckOverview(){
+    var m = byId('truckMonth') ? byId('truckMonth').value : '';
+    var y = byId('truckYear') ? byId('truckYear').value : '';
+    var v = byId('truckVehicle') ? byId('truckVehicle').value : '';
+    var status = byId('truckOverviewStatus');
+    if (status) status.textContent = 'Loading...';
+    var url = "{% url 'dashboard:truck_overview_data' %}" + '?month=' + encodeURIComponent(m) + '&year=' + encodeURIComponent(y) + '&vehicle=' + encodeURIComponent(v);
+    fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' }})
+      .then(function(r){ if(!r.ok) throw new Error('Request failed'); return r.json(); })
+      .then(function(data){ renderTruckOverview(data); if(status) status.textContent = ''; })
+      .catch(function(){ if(status) status.textContent = 'Could not load data.'; });
+  }
+  renderTruckOverview(truckData);
+  var applyBtn = byId('truckFilterApply');
+  if (applyBtn) applyBtn.addEventListener('click', fetchTruckOverview);
+  ['truckMonth','truckYear','truckVehicle'].forEach(function(id){ var el=byId(id); if(el) el.addEventListener('change', fetchTruckOverview); });
+})();
+</script>
 {% endblock %}

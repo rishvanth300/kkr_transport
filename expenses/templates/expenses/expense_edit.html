@@ -1,0 +1,33 @@
+{% extends "dashboard/layout.html" %}
+
+{% block title %}Edit Personal Expense | KKR Transport{% endblock %}
+{% block page_eyebrow %}Super Admin{% endblock %}
+{% block page_title %}Edit Personal Expense{% endblock %}
+
+{% block dashboard_content %}
+<section class="panel">
+  <div class="panel-header">
+    <div>
+      <h2>Edit Expense</h2>
+      <p class="muted">Update this personal expense record. Changes affect the Expense Tracker only.</p>
+    </div>
+    <a class="button-link secondary-button small" href="{% url 'expenses:tracker' %}">Back to Expense Tracker</a>
+  </div>
+  <form method="post" class="stack-form">
+    {% csrf_token %}
+    <div class="form-grid">
+      <div class="field"><label for="{{ form.title.id_for_label }}">Expense Title</label>{{ form.title }}{% if form.title.errors %}<small class="error">{{ form.title.errors|striptags }}</small>{% endif %}</div>
+      <div class="field"><label for="{{ form.category.id_for_label }}">Category</label>{{ form.category }}{% if form.category.errors %}<small class="error">{{ form.category.errors|striptags }}</small>{% endif %}</div>
+      <div class="field"><label for="{{ form.amount.id_for_label }}">Amount (₹)</label>{{ form.amount }}{% if form.amount.errors %}<small class="error">{{ form.amount.errors|striptags }}</small>{% endif %}</div>
+      <div class="field"><label for="{{ form.expense_date.id_for_label }}">Expense Date</label>{{ form.expense_date }}{% if form.expense_date.errors %}<small class="error">{{ form.expense_date.errors|striptags }}</small>{% endif %}</div>
+      <div class="field"><label for="{{ form.payment_method.id_for_label }}">Payment Method</label>{{ form.payment_method }}{% if form.payment_method.errors %}<small class="error">{{ form.payment_method.errors|striptags }}</small>{% endif %}</div>
+      <div class="field" style="grid-column:1/-1;"><label for="{{ form.description.id_for_label }}">Description / Notes</label>{{ form.description }}{% if form.description.errors %}<small class="error">{{ form.description.errors|striptags }}</small>{% endif %}</div>
+    </div>
+    {% if form.non_field_errors %}<p class="error">{{ form.non_field_errors|striptags }}</p>{% endif %}
+    <div class="form-actions">
+      <button type="submit">Save Changes</button>
+      <a class="button-link secondary-button" href="{% url 'expenses:tracker' %}">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}
