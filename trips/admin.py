@@ -78,22 +78,8 @@ class TripSheetAdmin(admin.ModelAdmin):
 
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)
-        obj = form.instance
-        from .services import calculate_trip_financials
-        # if multiple diesel entries exist, aggregate
-        if obj.diesel_entries.count() > 1:
-            from django.db.models import Sum
-            from decimal import Decimal
-            from .models import q2, q3
-            agg = obj.diesel_entries.aggregate(qty=Sum("quantity_litres"), cost=Sum("cost"))
-            obj.diesel_quantity = q3(agg["qty"] or Decimal("0"))
-            obj.diesel_cost = q2(agg["cost"] or Decimal("0"))
-            obj.diesel_price_per_litre = q2((obj.diesel_cost / obj.diesel_quantity) if obj.diesel_quantity > 0 else Decimal("0"))
-        calculate_trip_financials(obj)
-        obj.save(update_fields=[
-            "diesel_quantity", "diesel_price_per_litre", "distance_km", "diesel_cost",
-            "mileage", "bata_percentage", "driver_bata", "total_cost", "profit", "updated_at",
-        ])
+        from .services import recalculate_trip_from_entries
+        recalculate_trip_from_entries(form.instance)
 
 
 @admin.register(DieselEntry)
@@ -106,6 +92,25 @@ class DieselEntryAdmin(admin.ModelAdmin):
     )
     list_select_related = ("trip_sheet", "trip_sheet__vehicle", "trip_sheet__driver")
     readonly_fields = ("cost", "created_at")
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        from .services import recalculate_trip_from_entries
+        recalculate_trip_from_entries(obj.trip_sheet)
+
+    def delete_model(self, request, obj):
+        trip = obj.trip_sheet
+        super().delete_model(request, obj)
+        from .services import recalculate_trip_from_entries
+        recalculate_trip_from_entries(trip)
+
+    def delete_queryset(self, request, queryset):
+        trip_ids = list(queryset.values_list("trip_sheet_id", flat=True).distinct())
+        super().delete_queryset(request, queryset)
+        from .services import recalculate_trip_from_entries
+        from .models import TripSheet
+        for trip in TripSheet.objects.filter(pk__in=trip_ids):
+            recalculate_trip_from_entries(trip)
 
 
 @admin.register(DriverAdvance)

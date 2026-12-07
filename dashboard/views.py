@@ -9,9 +9,13 @@ from django.views.decorators.http import require_POST
 from accounts.models import Staff
 
 from .forms import StaffCreationForm, StaffEditForm, StaffPasswordResetForm
+from django.http import JsonResponse
+from django.utils import timezone
+
 from .services import (
     get_operational_metrics, get_staff_metrics, get_trip_financial_metrics,
     get_trip_chart_data, get_top_and_loss_trips, get_vehicle_distribution_data,
+    get_truck_overview_data,
     resolve_date_range,
 )
 
@@ -53,8 +57,14 @@ def staff_required(view):
 @superadmin_required
 @never_cache
 def super_admin(request):
-    """Render the Super Admin dashboard with database-backed staff records."""
+    """Render the Super Admin dashboard with database-backed records."""
     from fleet.models import Driver, Vehicle
+
+    today = timezone.localdate()
+    month = request.GET.get("month") or today.month
+    year = request.GET.get("year") or today.year
+    truck_vehicle = request.GET.get("vehicle") or ""
+    truck_overview = get_truck_overview_data(month=month, year=year, vehicle_id=truck_vehicle)
 
     drivers_qs = Driver.objects.select_related("assigned_vehicle")
     assigned_drivers = drivers_qs.filter(assigned_vehicle__isnull=False).count()
@@ -67,6 +77,8 @@ def super_admin(request):
         **get_operational_metrics(),
         "chart_data": get_trip_chart_data(),
         "vehicle_distribution": get_vehicle_distribution_data(),
+        "truck_overview": truck_overview,
+        "truck_overview_json": __import__("json").dumps(truck_overview),
         "driver_visual": {
             "labels": ["Assigned", "Unassigned"],
             "values": [assigned_drivers, unassigned_drivers],
@@ -109,11 +121,13 @@ def toggle_staff_status(request, staff_id):
         A redirect to the staff management dashboard. The related User and
         Staff rows are updated together so login availability stays aligned.
     """
-    staff = get_object_or_404(Staff.objects.select_related("user"), pk=staff_id)
-    staff.is_active = not staff.is_active
-    staff.user.is_active = staff.is_active
-    staff.user.save(update_fields=["is_active"])
-    staff.save(update_fields=["is_active"])
+    from django.db import transaction
+    with transaction.atomic():
+        staff = get_object_or_404(Staff.objects.select_related("user"), pk=staff_id)
+        staff.is_active = not staff.is_active
+        staff.user.is_active = staff.is_active
+        staff.user.save(update_fields=["is_active"])
+        staff.save(update_fields=["is_active"])
     status = "activated" if staff.is_active else "deactivated"
     messages.success(request, f"{staff.display_name} has been {status}.")
     return redirect("dashboard:super_admin")
@@ -182,11 +196,18 @@ def reset_staff_password(request, staff_id):
         The form response with validation errors, or a redirect after Django
         hashes and saves the replacement password.
     """
+    from django.contrib.sessions.models import Session
+    from django.utils import timezone as dj_timezone
     staff = get_object_or_404(Staff.objects.select_related("user"), pk=staff_id)
     if request.method == "POST":
         form = StaffPasswordResetForm(staff.user, request.POST)
         if form.is_valid():
             form.save()
+            # A password reset by the Super Admin must revoke any active sessions
+            # the staff member still has open on other devices.
+            for session in Session.objects.filter(expire_date__gte=dj_timezone.now()):
+                if session.get_decoded().get("_auth_user_id") == str(staff.user_id):
+                    session.delete()
             messages.success(request, "Staff password reset successfully.")
             return redirect("dashboard:staff_detail", staff_id=staff.id)
     else:
@@ -242,6 +263,12 @@ def home(request):
 
     from fleet.models import Driver, Vehicle
 
+    today = timezone.localdate()
+    month = request.GET.get("month") or today.month
+    year = request.GET.get("year") or today.year
+    truck_vehicle = request.GET.get("vehicle") or ""
+    truck_overview = get_truck_overview_data(month=month, year=year, vehicle_id=truck_vehicle)
+
     drivers_qs = Driver.objects.select_related("assigned_vehicle")
     assigned_drivers = drivers_qs.filter(assigned_vehicle__isnull=False).count()
     unassigned_drivers = drivers_qs.filter(assigned_vehicle__isnull=True).count()
@@ -254,6 +281,8 @@ def home(request):
         **get_operational_metrics(),
         "chart_data": get_trip_chart_data(),
         "vehicle_distribution": get_vehicle_distribution_data(),
+        "truck_overview": truck_overview,
+        "truck_overview_json": __import__("json").dumps(truck_overview),
         "driver_visual": {
             "labels": ["Assigned", "Unassigned"],
             "values": [assigned_drivers, unassigned_drivers],
@@ -356,3 +385,14 @@ def audit_logs(request):
         **get_operational_metrics(),
     }
     return render(request, "dashboard/audit_logs.html", context)
+
+
+@dashboard_access_required
+@never_cache
+def truck_overview_data(request):
+    """Return JSON truck overview data for dashboard filters (no full page refresh)."""
+    month = request.GET.get("month")
+    year = request.GET.get("year")
+    vehicle = request.GET.get("vehicle") or ""
+    data = get_truck_overview_data(month=month, year=year, vehicle_id=vehicle)
+    return JsonResponse(data)

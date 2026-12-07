@@ -39,6 +39,7 @@
         {% endif %}
       </dd>
     </div>
+    <div><dt>Monthly Trip Target</dt><dd>{{ driver.monthly_trip_target|default:15 }} trips</dd></div>
     <div style="grid-column:1/-1;"><dt>Address</dt><dd>{{ driver.address|linebreaksbr }}</dd></div>
   </dl>
 </section>

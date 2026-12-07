@@ -139,7 +139,10 @@ class TripSheetForm(forms.ModelForm):
 
     def save(self, commit=True):
         instance = super().save(commit=False)
-        if self.selected_vehicle:
+        # The truck-first flow passes selected_vehicle to prefill a new trip. On
+        # edit the form already contains the (possibly changed) vehicle from POST,
+        # which must not be silently overwritten by the original selection.
+        if self.selected_vehicle and not instance.vehicle_id:
             instance.vehicle = self.selected_vehicle
         if commit:
             instance.save()

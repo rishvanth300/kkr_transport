@@ -83,15 +83,17 @@ def _trip_summary(qs):
         total_diesel=Coalesce(Sum("diesel_cost"), Decimal("0.00")),
         total_bata=Coalesce(Sum("driver_bata"), Decimal("0.00")),
     )
-    driver_ids = list(qs.values_list("driver_id", flat=True).distinct())
+    # Pending bata must describe the filtered trip set, not the driver's entire
+    # history: aggregate bata over the filtered queryset itself.
+    bata_by_driver = {
+        row["driver_id"]: (row["total"] or Decimal("0.00"))
+        for row in qs.values("driver_id").annotate(
+            total=Coalesce(Sum("driver_bata"), Decimal("0.00"))
+        )
+    }
+    driver_ids = list(bata_by_driver)
     pending_bata = Decimal("0.00")
     if driver_ids:
-        bata_map = {
-            row["driver_id"]: (row["total"] or Decimal("0.00"))
-            for row in TripSheet.objects.filter(driver_id__in=driver_ids)
-            .values("driver_id")
-            .annotate(total=Coalesce(Sum("driver_bata"), Decimal("0.00")))
-        }
         adv_map = {
             row["driver_id"]: (row["total"] or Decimal("0.00"))
             for row in DriverAdvance.objects.filter(driver_id__in=driver_ids)
@@ -105,7 +107,7 @@ def _trip_summary(qs):
             .annotate(total=Coalesce(Sum("amount"), Decimal("0.00")))
         }
         for did in driver_ids:
-            bata = bata_map.get(did, Decimal("0.00"))
+            bata = bata_by_driver.get(did, Decimal("0.00"))
             paid = adv_map.get(did, Decimal("0.00")) + pay_map.get(did, Decimal("0.00"))
             pending_bata += max(bata - paid, Decimal("0.00"))
     agg["pending_driver_bata"] = pending_bata
@@ -261,11 +263,10 @@ def trip_detail(request, pk):
     bata_earned = trip.driver_bata or Decimal("0.00")
     advance_paid = trip.bata_allocated_amount  # allocated/paid against this trip's bata
     remaining_bata = trip.bata_outstanding
-    # Previous outstanding = driver's total outstanding across trips excluding this trip's remaining bata
-    driver_total_outstanding = get_driver_outstanding_bata(trip.driver)
-    previous_outstanding = driver_total_outstanding - remaining_bata
-    if previous_outstanding < 0:
-        previous_outstanding = Decimal("0.00")
+    # Outstanding on the driver's other trips: exclude this trip's earned bata
+    # and the advance allocations applied to it. The service already accounts
+    # for all advances/payments once, so no further subtraction is needed here.
+    previous_outstanding = get_driver_outstanding_bata(trip.driver, exclude_trip=trip)
     ctx = _base(request, "trips")
     ctx.update({
         "trip": trip,
@@ -387,7 +388,11 @@ def driver_finance_detail(request, driver_id):
 def advance_create(request):
     # Staff and Super Admin can record advances (audited). Kept within existing dashboard access.
     driver_id = request.GET.get("driver") or request.POST.get("driver")
-    driver = Driver.objects.filter(pk=driver_id).first() if driver_id else None
+    driver = (
+        Driver.objects.filter(pk=driver_id).first()
+        if driver_id and str(driver_id).isdigit()
+        else None
+    )
     if request.method == "POST":
         form = DriverAdvanceForm(request.POST, driver=driver)
         if form.is_valid():
@@ -432,7 +437,11 @@ def advance_create(request):
 @require_http_methods(["GET", "POST"])
 def payment_create(request):
     driver_id = request.GET.get("driver") or request.POST.get("driver")
-    driver = Driver.objects.filter(pk=driver_id).first() if driver_id else None
+    driver = (
+        Driver.objects.filter(pk=driver_id).first()
+        if driver_id and str(driver_id).isdigit()
+        else None
+    )
     if request.method == "POST":
         form = DriverPaymentForm(request.POST, driver=driver)
         if form.is_valid():
@@ -470,7 +479,7 @@ def trip_export(request):
         from openpyxl.utils import get_column_letter
     except Exception:
         messages.error(request, "Excel export is unavailable because 'openpyxl' is not installed.")
-        return redirect(request.GET.get("next") or "trips:list")
+        return redirect("trips:list")
 
     qs = _trip_filters(request, trip_queryset_for_request(request)).select_related(
         "vehicle", "driver"
