@@ -2,9 +2,11 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
+import dj_database_url
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env.local")
 load_dotenv(BASE_DIR / ".env")
 
 # --- Core / security -------------------------------------------------------
@@ -57,21 +59,33 @@ TEMPLATES = [
     }
 ]
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": os.environ.get("POSTGRES_DB", "kkr_transport"),
-        "USER": os.environ.get("POSTGRES_USER", "kkr_transport_user"),
-        "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
-        "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
-        "PORT": os.environ.get("POSTGRES_PORT", "5432"),
-        "CONN_MAX_AGE": int(os.environ.get("CONN_MAX_AGE", "0")),
-        "OPTIONS": {},
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if DATABASE_URL:
+    DATABASES = {
+        "default": dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=int(os.environ.get("CONN_MAX_AGE", "300")),
+            conn_health_checks=True,
+            disable_server_side_cursors=True,
+        )
     }
-}
-# Optional TLS for managed PostgreSQL providers (e.g. "require" or "verify-full").
-if os.environ.get("POSTGRES_SSLMODE"):
-    DATABASES["default"]["OPTIONS"]["sslmode"] = os.environ["POSTGRES_SSLMODE"]
+    DATABASES["default"].setdefault("OPTIONS", {}).setdefault("sslmode", "require")
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.environ.get("POSTGRES_DB", "kkr_transport"),
+            "USER": os.environ.get("POSTGRES_USER", "kkr_transport_user"),
+            "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""),
+            "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
+            "PORT": os.environ.get("POSTGRES_PORT", "5432"),
+            "CONN_MAX_AGE": int(os.environ.get("CONN_MAX_AGE", "0")),
+            "OPTIONS": {},
+        }
+    }
+    # Optional TLS for managed PostgreSQL providers (e.g. "require" or "verify-full").
+    if os.environ.get("POSTGRES_SSLMODE"):
+        DATABASES["default"]["OPTIONS"]["sslmode"] = os.environ["POSTGRES_SSLMODE"]
 
 LANGUAGE_CODE = "en-in"
 TIME_ZONE = "Asia/Kolkata"
