@@ -263,7 +263,9 @@ via Django admin (inline or standalone). Rules:
 ## 9. How Django communicates with PostgreSQL
 
 - Database connection is configured in `config/settings.py` under `DATABASES["default"]` using environment variables:
-  - `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`
+  - `DATABASE_URL` takes precedence when set (for Neon, use its pooled connection string).
+  - Otherwise, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT` configure a direct PostgreSQL connection.
+- Neon connections use Django connection health checks and disable server-side cursors for compatibility with the transaction pooler. `DATABASE_URL_UNPOOLED` is intended for schema migrations.
 - Django ORM models/migrations define schema and queries.
 - At runtime, Django uses `psycopg` to execute SQL against PostgreSQL for ORM operations, aggregations, and transactions (e.g. atomic trip save/advance allocation flows).
 - Schema changes are applied through Django migrations (`python manage.py migrate`), not manual table edits.
@@ -287,7 +289,7 @@ Create/update `.env` (see `.env.example`) with at least:
 - `SECRET_KEY`
 - `DEBUG`
 - `ALLOWED_HOSTS`
-- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`
+- `DATABASE_URL` for Neon, or `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT` for another PostgreSQL server
 - Optional: `SESSION_COOKIE_AGE`, `DEFAULT_DRIVER_BATA_PERCENTAGE`
 
 ### Run
@@ -338,6 +340,8 @@ python manage.py createsuperuser
 python manage.py check
 python manage.py test
 ```
+
+`npm run build` runs Django's system check; this server-rendered app has no separate JavaScript build step.
 
 Notes:
 - Test database creation requires appropriate PostgreSQL permissions for the configured user.
